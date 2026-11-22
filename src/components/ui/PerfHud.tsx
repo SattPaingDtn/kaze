@@ -14,6 +14,7 @@ export function PerfHud({ tier }: { tier: string }) {
       lastFrames = perfState.frames;
       ref.current.textContent =
         `FPS        ${idle ? "idle (0 GPU work)" : perfState.fps}\n` +
+        `GPU        ${perfState.gpuMs < 0 ? "n/a" : `${perfState.gpuMs.toFixed(2)} ms/frame`}\n` +
         `Draw calls ${perfState.calls}\n` +
         `Triangles  ${(perfState.triangles / 1000).toFixed(0)}k\n` +
         `Geometries ${perfState.geometries}  Textures ${perfState.textures}\n` +

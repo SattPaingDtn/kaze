@@ -40,4 +40,4 @@ export const campaignStore = createStore({ paint: "shu" });
 export const loadingStore = createStore({ active: true, progress: 0 });
 
 /** Renderer stats — written in the render loop, read by the DOM HUD. */
-export const perfState = { fps: 0, calls: 0, triangles: 0, dpr: 1, geometries: 0, textures: 0, frames: 0 };
+export const perfState = { fps: 0, calls: 0, triangles: 0, dpr: 1, geometries: 0, textures: 0, frames: 0, gpuMs: -1 };

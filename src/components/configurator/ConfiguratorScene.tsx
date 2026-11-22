@@ -6,11 +6,12 @@ import { Html, OrbitControls } from "@react-three/drei";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { PerspectiveCamera, Spherical, Vector3 } from "three";
 import gsap from "gsap";
-import { HOTSPOTS, VIEWS, type Hotspot, type ViewId } from "@/content/car";
+import { DRIVE_SHOT, HOTSPOTS, VIEWS, type CameraShot, type Hotspot, type ViewId } from "@/content/car";
 import type { Tier } from "@/lib/device";
 import { Car, type CarTargets } from "../three/Car";
 import { Studio } from "../three/Studio";
 import { Stage } from "../three/Stage";
+import { DriveFx, type DriveBus } from "./DriveFx";
 
 export type RigApi = { orbit: (dAzimuth: number, dPolar: number) => void; zoom: (factor: number) => void };
 
@@ -23,6 +24,9 @@ export type SceneProps = {
   view: ViewId;
   xray: boolean;
   autoRotate: boolean;
+  /** Drive mode: chase camera, rolling road, steering + nitro from `driveBus`. */
+  driving: boolean;
+  driveBus: RefObject<DriveBus>;
   activeHotspot: string | null;
   onHotspot: (h: Hotspot) => void;
   rigRef: Ref<RigApi>;
@@ -35,18 +39,21 @@ export default function ConfiguratorScene(p: SceneProps) {
   const targets = useRef<CarTargets>({ paint: p.paint, rim: p.rim, leather: p.leather, xray: 0, spin: 0 });
   const xrayOn = p.xray || !!VIEWS[p.view].xray;
 
-  // Continuous rendering only while auto-rotating or showing the animated x-ray.
-  const frameloop = p.autoRotate || xrayOn ? "always" : "demand";
+  // Continuous rendering only while auto-rotating, driving or showing the animated x-ray.
+  const frameloop = p.autoRotate || xrayOn || p.driving ? "always" : "demand";
+  const shotId = p.driving ? "drive" : p.view;
+  const shot = p.driving ? DRIVE_SHOT : VIEWS[p.view];
 
   return (
     <Stage tier={p.tier} frameloop={frameloop} label={p.sceneLabel}>
       <Studio tier={p.tier} targets={targets} reducedMotion={p.reducedMotion} />
       <Suspense fallback={null}>
         <Car targets={targets} reducedMotion={p.reducedMotion} />
-        {!VIEWS[p.view].inside && <Hotspots active={p.activeHotspot} onSelect={p.onHotspot} labels={p.hotspotLabels} />}
+        {!VIEWS[p.view].inside && <Hotspots active={p.activeHotspot} onSelect={p.onHotspot} labels={p.hotspotLabels} hidden={p.driving} />}
       </Suspense>
       <Sync targets={targets} paint={p.paint} rim={p.rim} leather={p.leather} xray={xrayOn} />
-      <Rig view={p.view} autoRotate={p.autoRotate && !p.reducedMotion} reducedMotion={p.reducedMotion} rigRef={p.rigRef} />
+      <DriveFx bus={p.driveBus} targets={targets} tier={p.tier} reducedMotion={p.reducedMotion} driving={p.driving} />
+      <Rig shotId={shotId} shot={shot} autoRotate={p.autoRotate && !p.reducedMotion && !p.driving} reducedMotion={p.reducedMotion} rigRef={p.rigRef} />
     </Stage>
   );
 }
@@ -61,7 +68,19 @@ function Sync({ targets, paint, rim, leather, xray }: { targets: RefObject<CarTa
   return null;
 }
 
-function Rig({ view, autoRotate, reducedMotion, rigRef }: { view: ViewId; autoRotate: boolean; reducedMotion: boolean; rigRef: Ref<RigApi> }) {
+function Rig({
+  shotId,
+  shot,
+  autoRotate,
+  reducedMotion,
+  rigRef,
+}: {
+  shotId: string;
+  shot: CameraShot;
+  autoRotate: boolean;
+  reducedMotion: boolean;
+  rigRef: Ref<RigApi>;
+}) {
   const controls = useRef<OrbitControlsImpl>(null);
   const camera = useThree((s) => s.camera) as PerspectiveCamera;
   const size = useThree((s) => s.size);
@@ -69,12 +88,11 @@ function Rig({ view, autoRotate, reducedMotion, rigRef }: { view: ViewId; autoRo
   const aspect = size.width / size.height;
   const portrait = aspect < 0.9;
   // Shots are authored for ~16:9; narrower stages pull the camera back so the car still fits.
-  const fit = Math.min(Math.max(1.6 / aspect, 1), 2.1);
+  const fit = Math.min(Math.max(1.6 / aspect, 1), 1.75);
 
   useEffect(() => {
     const c = controls.current;
     if (!c) return;
-    const shot = VIEWS[view];
     const target = new Vector3(...shot.target);
     const pos = new Vector3(...shot.position);
     if (!shot.inside) pos.sub(target).multiplyScalar(fit).add(target);
@@ -121,7 +139,7 @@ function Rig({ view, autoRotate, reducedMotion, rigRef }: { view: ViewId; autoRo
     return () => {
       gsap.killTweensOf([camera.position, c.target, camera]);
     };
-  }, [view, portrait, fit, reducedMotion, camera, invalidate]);
+  }, [shotId, portrait, fit, reducedMotion, camera, invalidate]); // eslint-disable-line react-hooks/exhaustive-deps -- `shot` is looked up by id
 
   // Keyboard orbit/zoom (OrbitControls only supports keyboard *panning*).
   useImperativeHandle(rigRef, () => {
@@ -169,7 +187,10 @@ function Hotspots({
   active,
   onSelect,
   labels,
+  hidden,
 }: {
+  /** Kept mounted but hidden in drive mode: re-mounting drei <Html> roots mid-render warns. */
+  hidden: boolean;
   active: string | null;
   onSelect: (h: Hotspot) => void;
   labels: Record<Hotspot["id"], string>;
@@ -183,7 +204,7 @@ function Hotspots({
       const { n, v, center } = tmp.current;
       n.set(...h.position).sub(center).normalize();
       v.copy(camera.position).sub(center).normalize();
-      const facing = n.dot(v) > -0.05;
+      const facing = !hidden && n.dot(v) > -0.05;
       el.dataset.hidden = facing ? "false" : "true";
       el.tabIndex = facing ? 0 : -1;
     });

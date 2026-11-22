@@ -61,6 +61,9 @@ export const VIEWS: Record<ViewId, CameraShot> = {
   engine: { position: [-2.4, 2.7, 3.6], target: [0, 0.6, 0.9], xray: true },
 };
 
+/** Drive mode: a low chase camera off the rear quarter, so the nitro flames are on show. */
+export const DRIVE_SHOT: CameraShot = { position: [-2.7, 1.05, 5.4], target: [0, 0.5, -0.4] };
+
 export const VIEW_BUTTONS: ViewId[] = ["exterior", "side", "rear", "interior", "engine"];
 
 export type Hotspot = { id: HotspotId; position: Vec3; view: ViewId };

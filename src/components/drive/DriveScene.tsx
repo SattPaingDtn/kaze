@@ -207,6 +207,7 @@ export default function DriveScene({
       pose.current = { rel: car.heading - camBearing, dist, roll, pitch, padTop, lng: car.lng, lat: car.lat, bearing: camBearing, heading: car.heading };
 
       targets.current.spin = reducedMotion ? 0 : car.speed / 4.9; // ≈ wheel radius × Car's spin factor
+      targets.current.steer = Math.max(-1, Math.min(1, car.steer / 0.42)); // front-wheel angle → Car's WHEEL_LOCK
       driveSound(car.speed, b.input.throttle);
       b.onTelemetry?.(car);
     };
@@ -282,7 +283,7 @@ function CarBody({ pose, targets, reducedMotion }: { pose: RefObject<Pose>; targ
   return (
     <group ref={yaw}>
       <group ref={body}>
-        <Car targets={targets} reducedMotion={reducedMotion} shadow={false} engine={false} />
+        <Car targets={targets} reducedMotion={reducedMotion} shadow={false} engine={false} lean={false} />
       </group>
       <Shadow />
     </group>

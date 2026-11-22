@@ -315,8 +315,30 @@ button {
   @include mobile {
     align-items: flex-end;
     padding: 96px 20px 48px;
+    /* Phones: no section-wide scrim. One anchored to the section's bottom edge
+       ends in a hard line that reads as a black box over the car mid-scroll.
+       Instead the copy carries its own soft, feathered shade (below). */
     &[data-align]::before {
-      background: linear-gradient(0deg, rgba(11, 12, 14, 0.96) 15%, rgba(11, 12, 14, 0) 60%);
+      background: none;
+    }
+    .copy {
+      --shade: 0.5;
+      position: relative;
+      text-shadow: 0 1px 10px rgba(11, 12, 14, 0.85); /* legible even where the shade is thin */
+      &::before {
+        content: "";
+        position: absolute;
+        inset: -56px -20px;
+        z-index: -1;
+        pointer-events: none;
+        background: linear-gradient(
+          180deg,
+          rgba(11, 12, 14, 0),
+          rgba(11, 12, 14, var(--shade)) 56px,
+          rgba(11, 12, 14, var(--shade)) calc(100% - 56px),
+          rgba(11, 12, 14, 0)
+        );
+      }
     }
   }
 }
@@ -357,7 +379,12 @@ button {
 #performance.chapter::before {
   background: linear-gradient(270deg, rgba(11, 12, 14, 0.94) 30%, rgba(11, 12, 14, 0) 72%);
   @include mobile {
-    background: linear-gradient(0deg, rgba(11, 12, 14, 0.97) 30%, rgba(11, 12, 14, 0) 72%);
+    background: none;
+  }
+}
+#performance .copy {
+  @include mobile {
+    --shade: 0.72; /* the glowing x-ray ghost is brighter than the solid car */
   }
 }
 
@@ -366,6 +393,9 @@ button {
   padding-bottom: 14svh;
   &::before {
     background: linear-gradient(0deg, rgba(11, 12, 14, 0.7), transparent 45%);
+    @include mobile {
+      background: none;
+    }
   }
 }
 
@@ -487,6 +517,50 @@ button {
   &::before {
     background: none;
   }
+
+  /* Phones: no solid card over the car. The copy sits on a soft bottom fade,
+     the spec grid is translucent and compact so the car stays in view above. */
+  @include mobile {
+    padding-bottom: 32px;
+    .copy {
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: none;
+      &::before {
+        display: none; /* last section: the bottom fade below does the job */
+      }
+      h2 {
+        margin-bottom: 10px;
+      }
+      p {
+        font-size: 15px;
+        line-height: 1.55;
+      }
+    }
+    &::before {
+      background: linear-gradient(0deg, rgba(11, 12, 14, 0.88) 0%, rgba(11, 12, 14, 0.6) 40%, rgba(11, 12, 14, 0) 62%);
+    }
+    .specs {
+      grid-template-columns: repeat(3, 1fr);
+      margin: 18px 0 20px;
+      background: rgba(255, 255, 255, 0.1);
+      text-shadow: none;
+      div {
+        padding: 10px 10px;
+        background: rgba(11, 12, 14, 0.6);
+      }
+      dt {
+        font-size: 9px;
+        letter-spacing: 0.08em;
+      }
+      dd {
+        margin-top: 4px;
+        font-size: 14px;
+        white-space: nowrap;
+      }
+    }
+  }
 }
 
 .specs {
@@ -565,6 +639,15 @@ button {
     background: var(--accent);
     color: #fff;
     transform: scale(1.1);
+  }
+  @media (max-width: 767px) {
+    width: 28px;
+    height: 28px;
+    font-size: 15px;
+    box-shadow: 0 0 0 4px rgba(242, 241, 238, 0.18);
+    &::after {
+      inset: -4px;
+    }
   }
   &[data-hidden="true"] {
     opacity: 0;

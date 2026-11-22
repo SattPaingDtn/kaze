@@ -4,6 +4,7 @@ import { Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "
 import { useFrame, useThree } from "@react-three/fiber";
 import { useGLTF, useTexture } from "@react-three/drei";
 import {
+  CircleGeometry,
   Color,
   Material,
   MathUtils,
@@ -12,9 +13,11 @@ import {
   MeshStandardMaterial,
   MultiplyBlending,
   Object3D,
+  Quaternion,
+  Vector3,
 } from "three";
 import { RIMS, type RimFinish } from "@/content/car";
-import { createXrayMaterial } from "./shaders";
+import { createWheelBlurMaterial, createXrayMaterial } from "./shaders";
 import { Engine } from "./Engine";
 import { installLoadingBridge } from "./loadingBridge";
 
@@ -31,12 +34,27 @@ export type CarTargets = {
   leather: string;
   xray: number; // 0 = solid, 1 = full x-ray
   spin: number; // wheel speed: 1 ≈ show-room roll, negative = reversing
+  /** Front-wheel steer: -1 (full left) … 1 (full right). Optional: parked = 0. */
+  steer?: number;
+  /** Nitro load 0..1: squats the tail, lifts the nose. */
+  boost?: number;
 };
 
 /** Live (damped) values other components can read, e.g. the engine reveal. */
-export type CarLive = { xray: number };
+export type CarLive = { xray: number; steer: number; boost: number };
 
 const WHEELS = ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"];
+const FRONT = ["wheel_fl", "wheel_fr"];
+/** Max front-wheel yaw (rad) and steering-wheel turn (rad) at steer = ±1. */
+const WHEEL_LOCK = 0.42;
+const HANDWHEEL_LOCK = 2.1;
+/** Above this angular speed (rad/s) the spokes would strobe (wagon-wheel effect):
+ *  the visible spin is capped and a motion-blur disc takes over. */
+const MAX_VISIBLE_SPIN = 30;
+const BLUR_DISC = new CircleGeometry(0.3, 48);
+const Y = new Vector3(0, 1, 0);
+const X = new Vector3(1, 0, 0);
+const Z = new Vector3(0, 0, 1);
 
 export function Car({
   targets,
@@ -44,6 +62,7 @@ export function Car({
   onReady,
   shadow = true,
   engine = true,
+  lean = true,
 }: {
   targets: RefObject<CarTargets>;
   reducedMotion?: boolean;
@@ -52,10 +71,12 @@ export function Car({
   shadow?: boolean;
   /** Lazy-load the x-ray engine model. */
   engine?: boolean;
+  /** Body roll / squat from steer + boost (off where the parent already tilts the car). */
+  lean?: boolean;
 }) {
   const { scene } = useGLTF(CAR_URL, DRACO_PATH);
   const invalidate = useThree((s) => s.invalidate);
-  const live = useRef<CarLive>({ xray: 0 });
+  const live = useRef<CarLive>({ xray: 0, steer: 0, boost: 0 });
 
   const rig = useMemo(() => {
     // Clone so the cached GLTF stays pristine (both routes share the cache).
@@ -125,7 +146,55 @@ export function Car({
       Boolean,
     ) as Object3D[];
 
-    return { solid, ghost, wheels, paint, lens, rim, leather, xray, owned };
+    // Motion-blur discs on the outer face of each rim (solid car only): they fade in
+    // once the wheel spins faster than the eye (or a 60 Hz screen) can follow.
+    const blur = createWheelBlurMaterial();
+    owned.add(blur);
+    blur.userData.skipFade = true;
+    WHEELS.forEach((name) => {
+      const w = solid.getObjectByName(name);
+      if (!w) return;
+      const side = w.position.x > 0 ? 1 : -1; // wheel axle = local X, outer face points away from the car
+      const disc = new Mesh(BLUR_DISC, blur);
+      disc.position.x = side * 0.15;
+      disc.rotation.y = (side * Math.PI) / 2;
+      disc.renderOrder = 3;
+      w.add(disc);
+    });
+
+    // Steering: the GLB's front wheels spin about their own axle, so yawing them
+    // directly would wobble. Re-parent each into a pivot that only yaws.
+    const steerPivots: Object3D[] = [];
+    for (const root of [solid, ghost]) {
+      FRONT.forEach((name) => {
+        const w = root.getObjectByName(name);
+        if (!w?.parent) return;
+        const pivot = new Object3D();
+        pivot.name = `${name}_steer`;
+        pivot.position.copy(w.position);
+        w.parent.add(pivot);
+        pivot.add(w);
+        w.position.set(0, 0, 0);
+        steerPivots.push(pivot);
+      });
+    }
+
+    // Steering wheel turns about its column; the column axis = the rim's local Y.
+    const handwheels = [solid, ghost]
+      .map((root) => root.getObjectByName("steering_wheel"))
+      .filter(Boolean)
+      .map((node) => {
+        const rimQ = node!.getObjectByName("steering_leather")?.quaternion ?? new Quaternion();
+        return { node: node!, base: node!.quaternion.clone(), axis: Y.clone().applyQuaternion(rimQ).normalize() };
+      });
+
+    // Body (everything but wheels + steering wheel) rolls in corners, squats on nitro.
+    const bodies = [solid, ghost]
+      .map((root) => root.getObjectByName("main"))
+      .filter(Boolean)
+      .map((node) => ({ node: node!, base: node!.quaternion.clone() }));
+
+    return { solid, ghost, wheels, steerPivots, handwheels, bodies, blur, paint, lens, rim, leather, xray, owned };
   }, [scene]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Manual disposal: R3F only auto-disposes objects it created declaratively.
@@ -135,7 +204,7 @@ export function Car({
     return () => rig.owned.forEach((m) => m.dispose());
   }, [rig]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const tmp = useMemo(() => ({ paint: new Color(), leather: new Color(), rim: new Color() }), []);
+  const tmp = useMemo(() => ({ paint: new Color(), leather: new Color(), rim: new Color(), q: new Quaternion(), q2: new Quaternion() }), []);
   const spinSpeed = useRef(0);
   const wasTransparent = useRef(false);
 
@@ -174,13 +243,14 @@ export function Car({
     if (fading !== wasTransparent.current) {
       // Toggling `transparent` switches shader programs, so only do it on change.
       rig.owned.forEach((m) => {
+        if (m.userData.skipFade) return;
         m.transparent = fading || m.userData.baseTransparent;
         m.depthWrite = !fading || !m.userData.baseTransparent;
         m.needsUpdate = true;
       });
       wasTransparent.current = fading;
     }
-    if (fading) rig.owned.forEach((m) => (m.opacity = m.userData.baseOpacity * (1 - xv)));
+    if (fading) rig.owned.forEach((m) => !m.userData.skipFade && (m.opacity = m.userData.baseOpacity * (1 - xv)));
     rig.xray.uniforms.uOpacity.value = xv;
     if (xv > 0.002) {
       rig.xray.uniforms.uTime.value = state.clock.elapsedTime;
@@ -191,8 +261,33 @@ export function Car({
     // Wheels
     spinSpeed.current = MathUtils.damp(spinSpeed.current, reducedMotion ? 0 : t.spin, 2, d);
     if (Math.abs(spinSpeed.current) > 0.001) {
-      rig.wheels.forEach((w) => w.rotateX(spinSpeed.current * d * 14));
+      const w = spinSpeed.current * 14; // rad/s
+      const visible = Math.sign(w) * Math.min(Math.abs(w), MAX_VISIBLE_SPIN);
+      rig.wheels.forEach((wheel) => wheel.rotateX(visible * d));
       animating = true;
+    }
+    const blurAmt = MathUtils.clamp((Math.abs(spinSpeed.current * 14) - MAX_VISIBLE_SPIN * 0.6) / 30, 0, 1) * (1 - xv);
+    rig.blur.uniforms.uAmount.value = blurAmt;
+    rig.blur.uniforms.uColor.value.copy(rig.rim.color);
+    rig.blur.uniforms.uSpin.value = (rig.blur.uniforms.uSpin.value + spinSpeed.current * d * 3) % 1000;
+    rig.blur.visible = blurAmt > 0.002;
+
+    // Steering, body roll and nitro squat (all eased, so key taps feel analogue)
+    const steerT = reducedMotion ? 0 : (t.steer ?? 0);
+    const boostT = reducedMotion ? 0 : (t.boost ?? 0);
+    const st = (live.current.steer = MathUtils.damp(live.current.steer, steerT, 7, d));
+    const bo = (live.current.boost = MathUtils.damp(live.current.boost, boostT, 4, d));
+    if (Math.abs(st - steerT) > 0.0005 || Math.abs(bo - boostT) > 0.0005 || st !== 0 || bo !== 0) {
+      if (Math.abs(st - steerT) < 0.0005) live.current.steer = steerT;
+      if (Math.abs(bo - boostT) < 0.0005) live.current.boost = boostT;
+      rig.steerPivots.forEach((p) => (p.rotation.y = -live.current.steer * WHEEL_LOCK)); // car faces -Z: +Y yaw = left
+      rig.handwheels.forEach(({ node, base, axis }) => node.quaternion.copy(base).multiply(tmp.q.setFromAxisAngle(axis, live.current.steer * HANDWHEEL_LOCK)));
+      if (lean) {
+        const roll = live.current.steer * 0.035 * Math.min(Math.abs(spinSpeed.current) / 3, 1);
+        tmp.q.setFromAxisAngle(Z, roll).multiply(tmp.q2.setFromAxisAngle(X, live.current.boost * 0.022));
+        rig.bodies.forEach(({ node, base }) => node.quaternion.copy(tmp.q).multiply(base));
+      }
+      if (live.current.steer !== steerT || live.current.boost !== boostT) animating = true;
     }
 
     // Render-on-demand: keep asking for frames only while something moves.
